@@ -295,7 +295,7 @@
     </section>
     <div class="record-tools record-only">
       <h2>오늘 할 일</h2>
-      <div class="record-actions"><button id="refreshCloud" type="button">새로고침</button><button id="keepLocal" type="button" hidden>내 체크로 다시 저장</button><button id="openSetup" type="button">연결 설정</button><button id="toggleRecordHelp" type="button" aria-expanded="false" aria-controls="recordHelp" aria-label="운영 상태 펼치기"><span aria-hidden="true">⌄</span></button></div>
+      <div class="record-actions"><button id="refreshCloud" type="button">새로고침</button><button id="healthDateSync" type="button">건강 재동기화</button><button id="keepLocal" type="button" hidden>내 체크로 다시 저장</button><button id="openSetup" type="button">연결 설정</button><button id="toggleRecordHelp" type="button" aria-expanded="false" aria-controls="recordHelp" aria-label="운영 상태 펼치기"><span aria-hidden="true">⌄</span></button></div>
     </div>
     <button id="recordStatusSummary" class="record-status record-only" type="button" aria-expanded="false" aria-controls="recordHelp">운영 상태 · 기록 확인 중…</button>
     <div id="recordHelp" class="record-help record-only" hidden>
@@ -1183,14 +1183,24 @@ const ACTIVITIES = [
     // Acknowledgements update the server snapshot without replacing newer local intentions.
     const queueSend=saveQueue.send;
     saveQueue.send=async entry=>{const record=await queueSend(entry);if(record.taskSyncPending)taskPending=Math.max(1,taskPending);serverDays[record.date]??={};serverDays[record.date][record.activityId]=record.done;confirmedRecords=confirmedRecords.filter(r=>r.date!==record.date||r.activityId!==record.activityId);confirmedRecords.push(record);saveSnapshot();return record};
-    async function refreshCloud(){
+    async function refreshCloud(healthOnly = false){
+      healthOnly = healthOnly === true;
+      const syncDay = selectedDate;
+      if (healthOnly && syncDay >= todayKey) { toast('어제까지의 기록을 선택해줘.'); return; }
       if(!ensureCurrentDate())return;
       if(cloudLoading||saveQueue.running)return;
       cloudLoading=true;cloudFresh=false;saveQueue.paused=true;cloudError='';cloudUi();
       try{
         if(queueUnreadable)throw new Error('기기에 보관한 미저장 목록을 읽지 못했어. 창을 닫지 말고 알려줘.');
-        const result=await cloudCall({action:'read',date:selectedDate}),renderStarted=Date.now(),days={};taskPending=Number(result.sync?.pending)||0;lastTaskSync=result.sync?.lastSuccess||'';workoutSync=result.sync?.workout||null;gaSync=result.sync?.ga||null;healthSync=result.sync?.health||null;if(result.sync?.adventure)applyAdventureCounters(result.sync.adventure);readingSync=result.sync?.reading||null;journalSync=result.sync?.journal||null;
+        const result=await cloudCall({action:healthOnly?'health-date-sync':'read',date:syncDay}),renderStarted=Date.now(),days={};taskPending=Number(result.sync?.pending)||0;lastTaskSync=result.sync?.lastSuccess||'';workoutSync=result.sync?.workout||null;gaSync=result.sync?.ga||null;healthSync=result.sync?.health||null;if(result.sync?.adventure)applyAdventureCounters(result.sync.adventure);readingSync=result.sync?.reading||null;journalSync=result.sync?.journal||null;
         for(const r of result.records){if(!seed.some(t=>t.id===r.activityId)||!/^\d{4}-\d{2}-\d{2}$/.test(r.date)||!Number.isInteger(r.version))throw new Error('시트 기록 형식이 올바르지 않아.');days[r.date]??={};days[r.date][r.activityId]=r.done===true}
+        if (healthOnly) {
+          const before = confirmedRecords.filter(r => r.date === syncDay);
+          const after = result.records.filter(r => r.date === syncDay);
+          const show = (rows,id) => { const r=rows.find(v=>v.activityId===id && !v.deleted); if(!r?.collected)return '대기'; return id==='bedtime'?String(r.sourceValue).slice(11,16):r.sourceValue+(id==='steps'?'보':'분'); };
+          const details = ['steps','sleep','bedtime'].map((id,i)=>['걸음','수면','취침'][i]+' '+show(before,id)+' → '+show(after,id));
+          window.alert(syncDay+' 건강 재동기화\n'+details.join('\n')+'\nXP '+(result.healthXpDelta>0?'+':'')+result.healthXpDelta);
+        }
         lastRecordSync=new Date(renderStarted).toISOString();
         if(result.career){careerData=result.career;renderCareer();}serverDays=days;confirmedRecords=result.records;confirmedGrowthFloors=[...new Map([...confirmedGrowthFloors,...(result.growthFloors||[])].sort((a,b)=>a.points-b.points).map(g=>[g.seasonId,g])).values()];saveSnapshot();saveQueue.hydrate(result.records);cloudReady=true;cloudFresh=true;applyCloudView();const measured=requestTimings.at(-1);if(measured?.action==='read'){measured.renderMs=Date.now()-renderStarted;document.getElementById('timingResults').textContent+='\n화면 반영 '+(measured.renderMs/1000).toFixed(3)+'초';}if(location.hash==='#adventure'||result.career?.current)void loadAdventures();if(location.hash==='#season'&&!reportCatalogLoaded)void loadSeasonReport();if(location.hash==='#quests'||location.hash==='#inventory')void loadRewards();if(location.hash==='#profile'){void loadProfile();void loadCareers();if(!statsDirty()&&!statsSaving)void loadStats();if(skillPanel.open)void loadSkills();}
       }catch(e){cloudError=e.message;cloudUi(e.message);if(e.code==='NOT_CONFIGURED'||e.code==='INVALID_KEY'){cloudReady=false;document.getElementById('cloudSetup').hidden=false}}
@@ -1203,6 +1213,7 @@ const ACTIVITIES = [
       if(!cloudReady)return;const t=items.find(x=>x.id===id);if(!t)return;
       const desired=!t.done;try{saveQueue.enqueue(selectedDate,id,desired);const note=!cloudFresh?'기기에 보관 · 연결 후 저장':saveQueue.paused?'미저장 · 재시도 필요':'시트 저장 중';toast(desired?`✦ ${t.xp} XP 획득! · ${note}`:`기록 취소 · ${t.xp} XP 회수 · ${note}`)}catch{toast('미저장 기록을 기기에 보관하지 못했어. 체크는 변경하지 않았어.');cloudUi()}
     }
+    document.getElementById('healthDateSync').addEventListener('click',()=>refreshCloud(true));
     document.getElementById('refreshCloud').addEventListener('click',refreshCloud);
     document.getElementById('keepLocal').addEventListener('click',()=>{try{saveQueue.keepLocal()}catch{toast('기기 저장 공간을 확인해줘. 미저장 기록은 유지했어.')}});
     document.getElementById('openSetup').addEventListener('click',()=>{document.getElementById('cloudSetup').hidden=!document.getElementById('cloudSetup').hidden});
