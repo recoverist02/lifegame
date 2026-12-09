@@ -1037,6 +1037,15 @@ index.html (복사용 전체 코드)
           return { ok: true, timing: { totalMs: Date.now() - started } };
         }
 
+        if (action === 'health-date-sync') {
+          const result = await bridgeCall({ action, date: req.date });
+          if (!result.ok) return result;
+          cachedClient = mergeClientSnapshots(cachedClient, normalizeClient(result));
+          cachedClientFetchedAt = Date.now();
+          saveLocalClientCache(cachedClient);
+          return { ...cachedClient, ok: true, healthXpDelta: result.healthXpDelta };
+        }
+
         if (action === 'read') {
           const wasFirstRead = !initialReadDone;
           initialReadDone = true;
